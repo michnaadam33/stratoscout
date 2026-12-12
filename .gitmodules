@@ -1,0 +1,3 @@
+[submodule "firmware/TBTracker-ESP32"]
+	path = firmware/TBTracker-ESP32
+	url = https://github.com/michnaadam33/TBTracker-ESP32.git

@@ -1,0 +1,31 @@
+# KiCad
+*-backups/
+*.kicad_prl
+fp-info-cache
+_autosave-*
+*.lck
+~*.lck
+
+# KiCad / JLCPCB outputs (attach to GitHub Releases instead)
+hardware/**/production/
+hardware/**/gerbers/
+
+# FreeCAD
+*.FCBak
+*.FCStd1
+
+# Arduino / PlatformIO / build
+.pio/
+build/
+*.bin
+*.elf
+
+# Python
+__pycache__/
+.venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
