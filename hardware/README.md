@@ -1,6 +1,6 @@
 # Hardware
 
-Electronics designed in **KiCad 9**.
+Electronics designed in **KiCad 10**.
 
 | Folder | Contents |
 | --- | --- |
@@ -13,7 +13,9 @@ Add the project libraries in KiCad with paths relative to the project, e.g.
 `${KIPRJMOD}/../lib/stratoscout.kicad_sym` and `${KIPRJMOD}/../lib/stratoscout.pretty`.
 
 External libraries:
-- Espressif KiCad library via Plugin and Content Manager (`PCM_Espressif`): ESP32-DevKitC.
+- Espressif KiCad library (`PCM_Espressif`): download `espressif-kicad-addon.zip` from
+  https://github.com/espressif/kicad-libraries/releases and install it with
+  PCM → Install from File (restart KiCad afterwards). Provides ESP32-DevKitC.
 - ESP32-CAM: SnapMagic (symbol, footprint, STEP), copied into `lib/`.
 
 ## Stratoscout-1 tracker: connections
