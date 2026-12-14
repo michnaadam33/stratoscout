@@ -23,5 +23,6 @@ Measured values with units. Pass / fail against the goal.
 Planned for Stratoscout-1:
 - [ ] GPS: UBX-MON-VER shows M10; airborne mode confirmed with ACK-ACK; NMEA at 115200
 - [ ] Current draw of the tracker and the camera on a bench supply
+- [ ] Camera on the bench: photo interval, write time per photo, restart after power is cut during a write
 - [ ] Whole payload 3–4 h in a freezer while taking photos and transmitting
 - [ ] Range test of the tracker with the chase-car receiver
