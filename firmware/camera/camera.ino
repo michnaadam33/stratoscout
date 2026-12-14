@@ -15,6 +15,8 @@
 
 #include "driver/gpio.h"
 #include "esp_camera.h"
+#include "esp_heap_caps.h"
+#include "esp_rtc_time.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 
@@ -23,7 +25,8 @@
 static const char *const MOUNT = "/sdcard";
 static const char *const LOG_PATH = "/sdcard/log.csv";
 static const char *const LOG_HEADER =
-  "boot,millis,event,file,size_bytes,capture_ms,write_ms,reset_reason,free_kb,error\n";
+  "boot,millis,since_power_on_ms,event,file,size_bytes,capture_ms,write_ms,jpeg_q,"
+  "exposure_lines,gain,free_ram,reset_reason,free_kb,error\n";
 
 // What the firmware was doing; survives a watchdog or software reset, so the next
 // boot can log where the previous one stopped.
@@ -31,13 +34,18 @@ struct Breadcrumb {
   uint32_t magic;
   char stage[16];
   char cause[24];
+  uint64_t sinceMs;  // time since power-on at the last update...
+  uint64_t rtcUs;    // ...and the RTC timer at the same moment
 };
-static constexpr uint32_t CRUMB_MAGIC = 0x53435431;
+static constexpr uint32_t CRUMB_MAGIC = 0x53435432;
 RTC_NOINIT_ATTR static Breadcrumb crumb;
 
 static uint32_t bootNo = 0;
 static uint32_t imageNo = 0;
 static int jpegQuality = JPEG_QUALITY;
+static int exposureLines = -1;  // of the last photo, -1 = unknown
+static float gain = -1;
+static uint64_t clockBaseMs = 0;  // time since power-on when this boot's millis() was 0
 static bool bootDirReady = false;
 static bool cardMounted = false;
 static bool cameraRunning = false;
@@ -54,8 +62,27 @@ DMA_ATTR static uint8_t dmaBuffer[16 * 1024];
 
 // ---- Helpers ---------------------------------------------------------------
 
+// Keeps counting through watchdog, crash and software resets; starts from 0 only
+// after a loss of power.
+static uint64_t sincePowerOnMs() {
+  return clockBaseMs + millis();
+}
+
 static void feedWatchdog() {
   esp_task_wdt_reset();
+  crumb.sinceMs = sincePowerOnMs();
+  crumb.rtcUs = esp_rtc_get_time_us();
+}
+
+// The RTC timer drifts with temperature, so it only bridges the gap between the last
+// update before the reset and now. Within a boot the crystal keeps the time.
+static void restoreClock() {
+  const uint64_t rtcUs = esp_rtc_get_time_us();
+  if (rtcUs < crumb.rtcUs) return;  // the RTC timer was reset too
+  const uint64_t gapMs = (rtcUs - crumb.rtcUs) / 1000;
+  if (gapMs > 10ULL * WDT_TIMEOUT_MS) return;  // implausible
+  const uint64_t nowMs = crumb.sinceMs + gapMs;
+  if (nowMs > millis()) clockBaseMs = nowMs - millis();
 }
 
 static void waitMs(uint32_t ms) {
@@ -112,11 +139,15 @@ static bool logRow(const char *event, const char *file, size_t size, uint32_t ca
                    uint32_t writeMs, const char *error) {
   uint64_t freeBytes = 0;
   freeSpace(&freeBytes);
-  char row[256];
-  const int len = snprintf(row, sizeof(row), "%lu,%lu,%s,%s,%u,%lu,%lu,%s,%lu,%s\n",
-                           (unsigned long)bootNo, (unsigned long)millis(), event, file,
-                           (unsigned)size, (unsigned long)captureMs, (unsigned long)writeMs,
-                           resetReasonName(), (unsigned long)(freeBytes / 1024), error);
+  const unsigned freeRam = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  char row[320];
+  const int len = snprintf(row, sizeof(row),
+                           "%lu,%lu,%llu,%s,%s,%u,%lu,%lu,%d,%d,%.2f,%u,%s,%lu,%s\n",
+                           (unsigned long)bootNo, (unsigned long)millis(),
+                           (unsigned long long)sincePowerOnMs(), event, file, (unsigned)size,
+                           (unsigned long)captureMs, (unsigned long)writeMs, jpegQuality,
+                           exposureLines, (double)gain, freeRam, resetReasonName(),
+                           (unsigned long)(freeBytes / 1024), error);
   Serial.print(row);
   if (!cardMounted || len <= 0) return false;
   const size_t rowLen = min((size_t)len, sizeof(row) - 1);
@@ -130,6 +161,20 @@ static bool logRow(const char *event, const char *file, size_t size, uint32_t ca
   }
   ok = ok && write(fd, row, rowLen) == (ssize_t)rowLen;
   return close(fd) == 0 && ok;
+}
+
+// A log with other columns (older firmware) or a damaged header is kept under another name.
+static void setAsideOldLog() {
+  const int fd = open(LOG_PATH, O_RDONLY);
+  if (fd < 0) return;
+  char header[256] = "";
+  const size_t want = strlen(LOG_HEADER);
+  const ssize_t got = read(fd, header, min(want, sizeof(header) - 1));
+  close(fd);
+  if (got == 0 || (got == (ssize_t)want && memcmp(header, LOG_HEADER, want) == 0)) return;
+  char path[48];
+  snprintf(path, sizeof(path), "%s/log_before_%04lu.csv", MOUNT, (unsigned long)bootNo);
+  rename(LOG_PATH, path);
 }
 
 static void logError(const char *error) {
@@ -313,12 +358,34 @@ static void startCamera() {
   restartBoard("CAM_INIT");
 }
 
+// Reads what the automatic exposure chose. get_reg() takes 0x100 + register for the
+// sensor bank of the OV2640.
+static void readExposure() {
+  exposureLines = -1;
+  gain = -1;
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == nullptr || s->id.PID != OV2640_PID) return;
+  const int low = s->get_reg(s, 0x104, 0x03);
+  const int mid = s->get_reg(s, 0x110, 0xFF);
+  const int high = s->get_reg(s, 0x145, 0x3F);
+  const int g = s->get_reg(s, 0x100, 0xFF);
+  if (low < 0 || mid < 0 || high < 0 || g < 0) return;
+  exposureLines = (high << 10) | (mid << 2) | low;
+  gain = 1.0f + (g & 0x0F) / 16.0f;
+  for (int bit = 4; bit < 8; bit++) {
+    if (g & (1 << bit)) gain *= 2;
+  }
+}
+
 static camera_fb_t *captureOnce() {
   setStage("CAPTURE");
   discardFrame();  // the buffer still holds a frame from the previous cycle
   feedWatchdog();
   camera_fb_t *fb = esp_camera_fb_get();
-  if (validJpeg(fb)) return fb;
+  if (validJpeg(fb)) {
+    readExposure();
+    return fb;
+  }
   if (fb != nullptr) esp_camera_fb_return(fb);
   return nullptr;
 }
@@ -400,6 +467,7 @@ void setup() {
     crumb.stage[sizeof(crumb.stage) - 1] = '\0';
     crumb.cause[sizeof(crumb.cause) - 1] = '\0';
     snprintf(previous, sizeof(previous), "prev_stage=%s prev_cause=%s", crumb.stage, crumb.cause);
+    restoreClock();
   }
   memset(&crumb, 0, sizeof(crumb));
   crumb.magic = CRUMB_MAGIC;
@@ -417,6 +485,7 @@ void setup() {
 
   waitMs(500);  // supply and card settle
   startCard();
+  setAsideOldLog();
   logRow("BOOT", bootDir + strlen(MOUNT), 0, 0, 0, previous);
   if (!psramFound()) restartBoard("NO_PSRAM");
 
