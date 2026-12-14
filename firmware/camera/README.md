@@ -8,7 +8,8 @@ Separate board (AI-Thinker ESP32-CAM, OV2640, PSRAM), shares only the battery pa
 - Card: SD02G from 2009, 1.83 GiB (3 842 048 blocks), FAT32, label `STRATO`, one MBR partition.
   Tested 2026-12-14: [report](../../docs/test-reports/2026-12-14-camera-sd-card.md).
 
-Status: compiles without warnings; **not yet tested on the board**.
+Status: first 5-minute run on the board (USB power, indoors) passed on 2026-12-14.
+Still to do: battery power, power cuts during a write, freezer.
 
 ## Build
 
@@ -99,8 +100,16 @@ so this is the worst case; the firmware compresses more if a frame does not fit.
 | **20 s** | **1080** | **415 MB** | **21 %** | **~28 h** |
 | 30 s | 720 | 276 MB | 14 % | ~42 h |
 
-Write time: 0.13 s per worst-case photo at the 2.99 MB/s measured in a laptop, or about 0.8 s at an assumed
-0.5 MB/s on the board. Creating a file also gets slower as the directory grows. Measure it as described below.
+Measured on the board, 2026-12-14 (15 photos in 5 minutes, indoors, no errors):
+
+| | Average | Range |
+| --- | --- | --- |
+| Photo size | 73 kB | 61–111 kB |
+| Write time (`write_ms`) | 339 ms | 87–828 ms |
+| Time between photos | 20.0 s | 19.6–20.7 s |
+
+The slowest write took 4 % of the 20 s interval. Bigger photos and a directory with hundreds of files will be
+slower, so repeat the measurement on a long run as described below.
 
 ## Bench test
 
